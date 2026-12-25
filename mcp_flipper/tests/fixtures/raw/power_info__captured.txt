@@ -1,0 +1,15 @@
+info power
+format.major                  : 2
+format.minor                  : 1
+charge.level                  : 3
+charge.state                  : charging
+charge.voltage.limit          : 4208
+battery.voltage               : 3516
+battery.current               : 1016
+battery.temp                  : 20
+battery.health                : 100
+capacity.remain               : 56
+capacity.full                 : 2100
+capacity.design               : 2100
+
+>: 

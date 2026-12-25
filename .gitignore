@@ -1,0 +1,63 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+venv/
+env/
+
+# Logs and databases
+*.log
+*.sqlite
+logs/
+
+# IDE specific 
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local configuration
+config.yaml
+
+# Built files
+dist/
+build/
+*.egg-info/
+
+# Documentation generated files
+docs/flipper_cli_faiss/
+
+# Virtual environment
+venv/
+
+# Flipper Zero specific
+*.db
+
+# IDE related
+AgentFlipper.code-workspace
+
+# Other
+core
+# SDD scratch
+.superpowers/
+
+# Test / tool / local state
+.pytest_cache/
+.serena/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.env
+.env.*
+*.local
+*.local.*
+.DS_Store
+Thumbs.db
+
+# Private design docs (public docs live in docs/)
+docs/superpowers/
+
+# Old root e2e suite (new tests live in mcp_flipper/tests)
+/tests/

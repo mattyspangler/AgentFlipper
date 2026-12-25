@@ -1,0 +1,3 @@
+# Intentionally empty: conftest pins `config.DEFAULT_CONFIG_PATH` here so the
+# suite never reads the developer's git-ignored `config.yaml`. Kept in the
+# repo (not a temp file) so every checkout behaves identically.

@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-flipper-mcp"
+version = "0.1.0"
+description = "MCP server exposing a Flipper Zero as tools and resources."
+readme = "mcp_flipper/README.md"
+license = {text = "GPL-3.0-or-later"}
+requires-python = ">=3.10"
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "pyserial>=3.5",
+    "pyyaml>=6.0",
+    "mcp>=2.3.0,<3.0",
+    "pyflipper==0.22",
+]
+
+[project.scripts]
+flipper-mcp = "mcp_flipper.server:main"
+
+[project.urls]
+Homepage = "https://github.com/matthewspangler/AgentFlipper"
+Repository = "https://github.com/matthewspangler/AgentFlipper"
+
+[dependency-groups]
+dev = ["pytest", "tomli; python_version < '3.11'"]
+
+[tool.setuptools.packages.find]
+include = ["mcp_flipper*"]
+
+[tool.setuptools.package-data]
+mcp_flipper = ["cli_docs.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["mcp_flipper/tests"]
+
+# `pyflipper==0.22` from PyPI is the dependency (D6-31). The vendored
+# `pyFlipper/` submodule was removed in D8-42.
