@@ -84,8 +84,9 @@ Shipped in the typed wave. Each builds its command internally and still passes t
 
 | Group | Tools | Lifecycle |
 | --- | --- | --- |
-| Sub-GHz | `subghz_tx`, `subghz_tx_from_file`, `subghz_decode_raw` | bounded |
-| Sub-GHz | `subghz_rx`, `subghz_rx_raw` | streaming (returns a task id) |
+| Sub-GHz | `subghz_tx`, `subghz_tx_from_file`, `subghz_decode_raw`, `subghz_tx_carrier` | bounded |
+| Sub-GHz | `subghz_rx`, `subghz_rx_raw`, `subghz_rx_carrier` | streaming (returns a task id); carriers debug-gated |
+| Sub-GHz | `subghz_listen`, `subghz_sweep` | blocking observe helpers; debug-gated |
 | IR | `ir_tx`, `ir_universal_send`, `ir_universal_list`, `ir_decode` | bounded |
 | IR | `ir_rx` | streaming |
 | RFID / iButton | `rfid_write`, `rfid_raw_analyze`, `ikey_write` | bounded |
@@ -119,8 +120,11 @@ request/response round-trip cannot run them). Terminal verbs are still accepted 
 the link; prefer `reboot`/`power_off`. Unknown commands run bounded with a conservative timeout.
 
 Passthrough-only commands keep their classifier tier: `bt rx packet` (mutate),
-`bt tx carrier`/`bt tx packet` (transmit), `bt rx carrier` (read), `subghz rx carrier`
-(read), `update backup` (mutate).
+`bt tx carrier`/`bt tx packet` (transmit), `bt rx carrier` (read), `update backup`
+(mutate). Carrier commands are debug-gated and use firmware underscore spellings
+(`subghz rx_carrier`, `subghz tx_carrier`). Receive outside the ISM allowlist is
+observe unless the band is restricted/sensitive; emit and spoof still require
+approval.
 
 ### `capture`
 
@@ -158,8 +162,11 @@ Reconnect after a disconnection. Works while disconnected.
 
 ### `validate`
 
-Report what a command would do without touching the device: tier, capture model, and the refusal the
-real call would return. Accepts `allow_transmit` / `confirm` so it can predict an approved call.
+Pure dry run. It reports `known_command`, `syntax_valid`, `missing_args`,
+`invalid_args`, `expected_spelling`, `requires_debug`, `effect`,
+`band_status`, `allowed`, `would_refuse`, and `batch_would_refuse` as
+information. It never calls the device and never refuses itself for the
+execution batch rule.
 
 ### `scan_start`
 
@@ -174,14 +181,15 @@ Operate on a task id returned by `scan_start` or by a streaming typed tool (`sub
 
 ### `status`
 
-`{connected, active_task, probe, safety_active}`. `probe=true` performs a live round-trip instead of
-trusting the cached connection flag.
+`{connected, active_task, probe, safety_active, firmware, debug}`. `probe=true` performs a live
+round-trip instead of trusting the cached connection flag; firmware/debug come from the current
+cached device snapshot when available.
 
 ## Resources
 
-### `flipper://cli-docs`
+### `flipper://cli-docs` and `flipper://capabilities/current`
 
-Complete Flipper Zero CLI command reference. The host model fetches this when it needs to know available commands.
+Scraped Flipper Zero CLI prose; firmware-dependent. `flipper://capabilities/current` is the lazy, runtime debug-off usage snapshot; both defer to live usage.
 
 ### `flipper://safety-policy`
 
@@ -202,8 +210,11 @@ warning and is mirrored under `active.approval` in `flipper://safety-policy`.
 Gated commands carrying a frequency are checked against the blocked bands and
 the ISM / `human_authorized` allowlists. A frequency that cannot be parsed
 (`406000000.0`, `406e6`, an unknown unit) is refused rather than treated as
-"no frequency", and a read/mutate command naming a frequency outside the
-allowlists is escalated to `transmit` so it needs approval.
+"no frequency". Vetted passive receive is observe: outside-ISM receive is
+allowed unless the band is restricted or sensitive. Non-observe read/mutate
+commands that carry a frequency still fail closed into the band gate. A concrete
+emit frequency outside `allowed_tx_bands`/`human_authorized` is a hard refusal;
+one-time approval cannot make an unauthorized band legal.
 
 Streaming caps live under `safety`:
 

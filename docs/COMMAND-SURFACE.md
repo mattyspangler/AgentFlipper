@@ -1,9 +1,16 @@
 # Flipper CLI Command Surface — reference for tier tables and tool descriptions
 
-> **Note (2026-11-13):** This file resolves places where the spec's tier tables (§14.2) reference Flipper CLI syntax. The authoritative full documentation is `mcp_flipper/cli_docs.txt`; the inventory table below is rendered from `mcp_flipper/tiers.py`, which is what `safety.py` classifies against.
+> **Note (2026-11-13):** This file resolves places where the spec's tier tables (§14.2) reference Flipper CLI syntax. The table below is rendered from `mcp_flipper/tiers.py`, which is what `safety.py` classifies against. It is a classifier superset, not a per-device inventory; runtime usage and `flipper://capabilities/current` are authoritative.
 >
 > **Do not invent commands.** If a command is not listed here or in `cli_docs.txt`, it is `destroy` tier by default (§14.2 rule 3).
 
+> **Firmware note (2026-12-25):** this table is the classifier's superset, not a
+> per-device inventory. Some rows are legacy/alias/fork entries and some commands
+> are debug-gated or use firmware underscore spellings. Runtime usage and
+> `flipper://capabilities/current` are authoritative. A concrete emit frequency
+> outside the configured allowlist is hard-refused; one-time approval cannot
+> override it.
+>
 ## Command inventory (verb → tier)
 
 <!-- BEGIN GENERATED: tiers — rendered from `mcp_flipper/tiers.py` by `render_markdown()`; `mcp_flipper/tests/test_tiers.py` fails if this region drifts. Do not hand-edit inside the sentinels. -->
@@ -24,7 +31,7 @@
 | `subghz tx <key_hex> <freq_hz> <te> <repeat> <device>` | arg 3 | yes |
 | `subghz tx carrier <freq_hz>` | arg 3 | yes |
 | `subghz chat <freq_hz> <device>` | arg 2 | yes |
-| `subghz rx <freq_hz> <device>` | arg 2 | yes (read; a blocked/non-ISM frequency escalates it to transmit, so the band gate applies) |
+| `subghz rx <freq_hz> <device>` | arg 2 | yes (observe; restricted/sensitive receive policy applies, not a transmit approval) |
 | `subghz tx from file <path> <repeat> <device>` | **inside file** | **no — fail-closed per §14.13** |
 
 ## Blocked bands (from spec §14.11; code source `config.BLOCKED_BANDS`, consumed by `safety.py`)

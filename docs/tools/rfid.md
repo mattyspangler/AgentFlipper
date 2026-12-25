@@ -5,13 +5,13 @@
 
 | Tool | Tier | Model | Inputs |
 | --- | --- | --- | --- |
-| `rfid_read` | read | streaming → task id | `allow_transmit`, `confirm`, `max_duration_s` |
+| `rfid_read` | read/observe | streaming → task id | `max_duration_s` |
 | `rfid_raw_read` | mutate | streaming → task id | `key_type` (`ask`/`psk`), `path`, `allow_transmit`, `confirm`, `max_duration_s` |
 | `rfid_emulate` | spoof | streaming → task id | `key_type`, `key_data`, `allow_transmit`, `confirm`, `max_duration_s` |
 | `rfid_raw_emulate` | spoof | streaming → task id | `path`, `allow_transmit`, `confirm`, `max_duration_s` |
 | `rfid_write` | mutate | bounded | `key_type`, `key_data`, `allow_transmit`, `confirm` |
 | `rfid_raw_analyze` | read | bounded | `path` |
-| `ikey_read` | read | streaming → task id | `allow_transmit`, `confirm`, `max_duration_s` |
+| `ikey_read` | read/observe | streaming → task id | `max_duration_s` |
 | `ikey_emulate` | spoof | streaming → task id | `key_type`, `key_data`, `allow_transmit`, `confirm`, `max_duration_s` |
 | `ikey_write` | spoof | bounded | `key_type`, `key_data`, `allow_transmit`, `confirm` |
 

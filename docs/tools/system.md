@@ -29,6 +29,9 @@ with a hint rather than enabling it. The cached info is invalidated after
 reachable via `raw_command`, which accepts terminal verbs); `power info` (use
 `device_info`); `sysctl heap track`.
 
+> Firmware-dependent passthrough names below are classifier aliases; verify them
+> with `capabilities`/runtime usage before relying on them.
+>
 **Passthrough tier rows (no typed tool):** `bt rx packet` **mutate** (it
 disconnects/reinits), `bt tx carrier` **transmit**, `bt rx carrier` **read**,
 `bt tx packet` **transmit**, `update backup` **mutate** (bounded). Use

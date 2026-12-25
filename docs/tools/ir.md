@@ -8,7 +8,7 @@
 | `ir_tx` | transmit | bounded | `protocol`, `address`, `command`, `allow_transmit`, `confirm` |
 | `ir_universal_list` | read | bounded | `remote` |
 | `ir_universal_send` | transmit | bounded | `remote`, `button`, `allow_transmit`, `confirm` |
-| `ir_rx` | read | streaming → task id | `allow_transmit`, `confirm`, `max_duration_s` |
+| `ir_rx` | read/observe | streaming → task id | `max_duration_s` |
 | `ir_decode` | mutate | bounded | `input_path`, `output_path` |
 
 **Does not:** raw IR (`ir tx raw f <freq> dc <duty> <samples>` has a different
