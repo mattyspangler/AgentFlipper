@@ -20,6 +20,9 @@ AgentFlipper MCP is a lightweight server that exposes Flipper Zero as tools and 
 uv sync            # or: pip install -e .
 ```
 
+   `uv sync` creates a local `.venv/` and `uv.lock`; both are
+   gitignored and are not committed.
+
 2. Grant access to the serial device. On Linux `/dev/ttyACM0` is normally
    owned by the `dialout` group; either add your user to it (log out/in after)
    or install a udev rule that grants `uaccess`:
@@ -39,8 +42,9 @@ flipper:
 ```
 
    See "Safety configuration" below for the approval flags; a missing
-   `safety` block gets the defaults (region US, region ISM allowlist, one-time
-   approval on, confirm phrase required).
+   `safety` block gets the defaults (region US, regional ISM allowlist,
+   manual approval, no standing grants, one-time approval available, confirm
+   phrase required). Missing config does not enable standing transmit.
 
 4. Start the server:
 

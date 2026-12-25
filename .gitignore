@@ -30,6 +30,10 @@ docs/flipper_cli_faiss/
 
 # Virtual environment
 venv/
+.venv/
+
+# uv local lockfile (project intentionally commits none)
+uv.lock
 
 # Flipper Zero specific
 *.db
