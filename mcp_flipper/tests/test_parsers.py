@@ -5,9 +5,11 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from parsers import (  # noqa: E402
+    firmware_error,
     normalize_device_info,
     parse_device_info,
     parse_power_info,
+    parse_rssi_report,
     parse_storage_info,
     parse_storage_stat,
     parse_uptime,
@@ -160,3 +162,24 @@ def test_storage_stat_not_exist_and_storage_summary():
         "total_kb": 15556096,
         "free_kb": 15501440,
     }
+
+
+class TestFirmwareError:
+    def test_usage_and_illegal_option(self):
+        assert firmware_error("Usage: nfc <cmd>\r\nCmd list:\r\n>:") == "Usage: nfc <cmd>"
+        assert firmware_error("illegal option -- ?\r\n>:", "x") == "illegal option -- ?"
+        assert firmware_error("Cmd list:\r\n>:") == "Cmd list:"
+        assert firmware_error("Error open file /ext/subghz/test.sub\r\n>:") == (
+            "Error open file /ext/subghz/test.sub"
+        )
+
+    def test_normal_output_is_not_a_failure(self):
+        assert firmware_error("Packets received 12\r\n>:") is None
+        assert firmware_error("RSSI: -86.5dbm\r\n>:") is None
+
+    def test_rssi_report(self):
+        report = parse_rssi_report("RSSI: -86.5dbm\nRSSI: -82.0dbm\nFreq: 433919830")
+        assert report["rssi_samples_db"] == [-86.5, -82.0]
+        assert report["rssi_min_db"] == -86.5
+        assert report["rssi_max_db"] == -82.0
+        assert report["tuned_hz"] == 433919830

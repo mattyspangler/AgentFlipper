@@ -16,8 +16,11 @@ sys.path.insert(0, SCRIPT_DIR)
 
 from config import (
     BLOCKED_BANDS,
+    BLOCKED_EMIT,
     DEFAULT_PORT,
     REGIONAL_ISM,
+    RESTRICTED_OBSERVE,
+    SENSITIVE_OBSERVE,
     VALID_REGIONS,
     load_config,
 )
@@ -27,9 +30,12 @@ from flipper_manager import MAX_STREAM_DURATION_S, FlipperZeroManager
 from instructions import instructions_for
 from safety import (
     GATED_TIERS,
+    band_status,
     batch_gate,
     check_command,
+    check_syntax,
     classify,
+    effect_for,
     is_safety_active,
 )
 try:
@@ -80,6 +86,7 @@ def _json_result(payload: dict, is_error: bool = False) -> CallToolResult:
     return CallToolResult(
         is_error=is_error,
         content=[TextContent(type="text", text=json.dumps(payload, indent=2))],
+        structured_content=payload,
     )
 
 
@@ -126,9 +133,23 @@ def _safety_policy() -> dict:
         "tier_order": list(TIER_ORDER),
         "gated_tiers": sorted(GATED_TIERS),
         "confirm_phrase": CONFIRM_PHRASE,
+        # `blocked_bands` stays for compatibility with older clients; the
+        # split names are the 2026-12-25 observe/emit policy.
         "blocked_bands": [
             {"range_hz": [low, high], "label": _band_label(low, high), "reason": reason}
             for low, high, reason in BLOCKED_BANDS
+        ],
+        "blocked_emit": [
+            {"range_hz": [low, high], "label": _band_label(low, high), "reason": reason}
+            for low, high, reason in BLOCKED_EMIT
+        ],
+        "restricted_observe": [
+            {"range_hz": [low, high], "label": _band_label(low, high), "reason": reason}
+            for low, high, reason in RESTRICTED_OBSERVE
+        ],
+        "sensitive_observe": [
+            {"range_hz": [low, high], "label": _band_label(low, high), "reason": reason}
+            for low, high, reason in SENSITIVE_OBSERVE
         ],
         "regional_ism": {region: list(bands) for region, bands in REGIONAL_ISM.items()},
         "valid_regions": list(VALID_REGIONS),
@@ -284,6 +305,11 @@ def validate(
     allow_transmit: bool = False,
     confirm: Optional[str] = None,
 ) -> CallToolResult:
+    """Pure dry run: syntax/effect/band/authorization, never the device.
+
+    `validate` reports the manual batch rule as information; it never refuses
+    itself for a batch that would need splitting at execution time.
+    """
     logger.info(f"validate: {commands}")
     if not isinstance(commands, list) or not commands:
         return _json_result(
@@ -296,50 +322,92 @@ def validate(
         )
     results = []
     for command in commands:
-        tier = classify(command) if command and command.strip() else None
+        text = command.strip() if isinstance(command, str) else ""
+        tier = classify(text) if text else None
+        syntax = check_syntax(text) if text else {
+            "known_command": False,
+            "syntax_valid": False,
+            "missing_args": [],
+            "invalid_args": [],
+            "expected_spelling": None,
+            "requires_debug": False,
+        }
         resolution = (
-            _authorization(command, allow_transmit, confirm)
-            if command and command.strip()
-            else None
+            _authorization(text, allow_transmit, confirm) if text else None
         )
         if resolution is not None:
-            refusal = resolution.get("refusal")
+            gate = resolution.get("refusal")
             row_tier = resolution.get("tier", tier)
-            allowed = resolution.get("allowed", refusal is None)
+            allowed = resolution.get("allowed", gate is None)
             approval = resolution.get("approval")
             grant = resolution.get("grant")
+            effect = resolution.get("effect") or (effect_for(text) if text else None)
+            band = resolution.get("band_status") or (
+                band_status(resolution.get("frequency_hz"), effect) if text else None
+            )
+            freq = resolution.get("frequency_hz")
         else:
-            # Forward the real call's flags so the report matches `raw_command`
-            # exactly, including the approved path (D4-20).
-            refusal = check_command(
-                command,
+            gate = check_command(
+                text,
                 config=CONFIG,
                 allow_transmit=allow_transmit,
                 confirm=confirm,
             )
             row_tier = tier
-            allowed = refusal is None
+            allowed = gate is None
             approval = None
             grant = None
+            effect = effect_for(text) if text else None
+            freq = None
+            band = band_status(freq, effect) if effect else None
+
+        if syntax["syntax_valid"] is False and allowed:
+            detail = []
+            if syntax["missing_args"]:
+                detail.append("missing " + ", ".join(syntax["missing_args"]))
+            if syntax["invalid_args"]:
+                detail.append("invalid " + ", ".join(syntax["invalid_args"]))
+            if syntax["expected_spelling"]:
+                detail.append(f"use {syntax['expected_spelling']}")
+            gate = refusal(
+                text,
+                "refused_input",
+                "syntax_invalid",
+                row_tier,
+                freq,
+                "Command syntax is not valid for this firmware"
+                + (f": {'; '.join(detail)}" if detail else "."),
+            )
+            allowed = False
+
         results.append(
             {
                 "command": command,
                 "tier": row_tier,
+                "effect": effect,
+                "band_status": band,
                 "capture_model": (
-                    classify_capture(command) if command and command.strip() else None
+                    classify_capture(text) if text else None
                 ),
+                "known_command": syntax["known_command"],
+                "syntax_valid": syntax["syntax_valid"],
+                "missing_args": syntax["missing_args"],
+                "invalid_args": syntax["invalid_args"],
+                "expected_spelling": syntax["expected_spelling"],
+                "requires_debug": syntax["requires_debug"],
                 "allowed": allowed,
-                "refusal": refusal,
+                "would_refuse": gate is not None,
+                "refusal": gate,
                 "approval": approval,
                 "grant": grant,
             }
         )
-    # The batch rule can refuse a list that validates command-by-command, so
-    # report it too rather than predicting a call that would then be refused.
-    # `execute_commands` drops blanks first; mirror that so the report matches.
-    non_empty = [c for c in commands if c and c.strip()]
+    non_empty = [c for c in commands if isinstance(c, str) and c.strip()]
     return _json_result(
-        {"results": results, "batch_refusal": batch_gate(non_empty, CONFIG)}
+        {
+            "results": results,
+            "batch_would_refuse": batch_gate(non_empty, CONFIG),
+        }
     )
 
 
@@ -400,14 +468,98 @@ def status(probe: bool = False) -> CallToolResult:
     task_id = getattr(manager, "active_task_id", None)
     if callable(task_id):
         active_task = task_id()
+    cached = getattr(manager, "_info_cache", None)
+    if not isinstance(cached, dict):
+        cached = {}
     return _json_result(
         {
             "connected": connected,
             "active_task": active_task,
             "probe": probe,
             "safety_active": is_safety_active(),
+            "firmware": cached.get("firmware_version"),
+            "debug": cached.get("system_debug"),
         }
     )
+
+
+_CAPABILITIES_CACHE: Optional[tuple[tuple[object, object], dict]] = None
+
+_CAPABILITY_NAMESPACES = (
+    "help",
+    "subghz",
+    "bt",
+    "nfc",
+    "rfid",
+    "ir",
+    "ikey",
+    "gpio",
+    "storage",
+    "loader",
+    "sysctl",
+    "power",
+    "onewire",
+    "i2c",
+    "crypto",
+    "update",
+)
+
+
+def _capabilities_payload() -> dict:
+    """Read the current debug-off usage text; never toggle debug."""
+    global _CAPABILITIES_CACHE
+    if not manager.is_connected():
+        return refusal_for_code(
+            "capabilities",
+            "not_connected",
+            message="Device not connected. Use reconnect.",
+        )
+    active = manager.active_task_id()
+    if active:
+        return refusal_for_code(
+            "capabilities",
+            "task_already_running",
+            message=f"Task {active} is running; stop it before capabilities.",
+        )
+    info = manager.device_info()
+    if not isinstance(info, dict) or _manager_failed(info):
+        return info if isinstance(info, dict) else {"success": False, "error": info}
+    key = (info.get("firmware_version"), info.get("system_debug"))
+    if _CAPABILITIES_CACHE is not None and _CAPABILITIES_CACHE[0] == key:
+        return dict(_CAPABILITIES_CACHE[1])
+    entries = manager.execute_commands(list(_CAPABILITY_NAMESPACES))
+    usage = {}
+    for entry in entries:
+        command = entry.get("command")
+        if command:
+            usage[command] = {
+                "response": entry.get("response", ""),
+                "command_ok": entry.get("command_ok"),
+                "firmware_error": entry.get("firmware_error"),
+            }
+    payload = {
+        "success": True,
+        "source": "runtime_usage_debug_off",
+        "firmware": info,
+        "debug": info.get("system_debug"),
+        "note": (
+            "Debug-gated commands are hidden until an explicit sysctl_debug(on=True); "
+            "this probe never enables debug. Runtime usage is authoritative."
+        ),
+        "usage": usage,
+    }
+    _CAPABILITIES_CACHE = (key, payload)
+    return dict(payload)
+
+
+def capabilities() -> CallToolResult:
+    payload = _capabilities_payload()
+    return _json_result(payload, is_error=_manager_failed(payload))
+
+
+def flipper_capabilities() -> str:
+    payload = _capabilities_payload()
+    return json.dumps(payload, indent=2)
 
 
 def flipper_cli_docs() -> str:
@@ -582,7 +734,7 @@ def register_tools(server: MCPServer, config: dict) -> None:
             f"and (when the config requires it) confirm='{CONFIRM_PHRASE}'. In "
             "`manual` approval mode a batch may contain at most one gated command "
             "(transmit/spoof/destroy); set `safety.approval.mode: auto` to allow "
-            "bundling. Full reference: flipper://cli-docs."
+            "bundling. CLI prose reference: flipper://cli-docs (runtime usage authoritative)."
         ),
         annotations=DESTRUCTIVE,
     )
@@ -620,11 +772,10 @@ def register_tools(server: MCPServer, config: dict) -> None:
         validate,
         name="validate",
         description=(
-            "Dry-run the safety classifier: report each command's tier, capture model, and whether it "
-            "would be allowed, including the §14.5 refusal envelope and the manual-mode "
-            "batch rule. It does not run the self-test, audit-health, or streaming-routing "
-            "checks, so a real call can still refuse a report that says allowed. "
-            "Never touches the device."
+            "Pure dry run: report known_command, syntax_valid, missing/invalid args, "
+            "expected spelling, requires_debug, effect, band_status, allowed, "
+            "would_refuse, and batch_would_refuse. It never touches the device and "
+            "never refuses itself for the execution batch rule."
         ),
         annotations=READ_ONLY,
     )
@@ -632,7 +783,7 @@ def register_tools(server: MCPServer, config: dict) -> None:
         scan_start,
         name="scan_start",
         description=(
-            "Start a long-running streaming command, e.g. 'subghz rx 433920000', "
+            "Start a long-running streaming command, e.g. 'subghz rx 433920000 0', "
             "'rfid emulate ...', 'nfc field', 'input dump'. Returns a task_id; poll "
             "with scan_status and end with scan_stop.\n\n"
             "The command is classified and gated before it starts. Gated streams "
@@ -687,19 +838,50 @@ def register_tools(server: MCPServer, config: dict) -> None:
         ),
         annotations=READ_ONLY,
     )
+    server.add_tool(
+        capabilities,
+        name="capabilities",
+        description=(
+            "Read the current firmware/debug state and debug-off namespace usage. "
+            "Lazy; does not enable debug or change the device. Runtime usage is "
+            "authoritative; hidden commands may be debug-gated."
+        ),
+        annotations=READ_ONLY,
+    )
     server.add_resource(
         FunctionResource(
             uri="flipper://cli-docs",
             name="Flipper CLI Documentation",
             description=(
-                "Complete Flipper Zero CLI command reference including all available "
-                "commands, parameters, and usage examples."
+                "Scraped Flipper Zero CLI prose; firmware-dependent. Runtime usage "
+                "and flipper://capabilities are authoritative."
             ),
             mime_type="text/plain",
             fn=flipper_cli_docs,
         )
     )
+    server.add_resource(
+        FunctionResource(
+            uri="flipper://capabilities/current",
+            name="Current Flipper capabilities",
+            description=(
+                "Runtime debug-off namespace usage and firmware/debug state. "
+                "Lazy; debug-gated commands are not visible until debug is enabled."
+            ),
+            mime_type="application/json",
+            fn=flipper_capabilities,
+        )
+    )
     register_typed_tools(server, Deps(manager=manager, config=config))
+    # MCP 2.4 can derive per-return-type schemas only from typed returns. Our
+    # tools return CallToolResult so they can carry isError; publish an honest
+    # generic object schema so hosts see that structured_content is available.
+    try:
+        for tool in server._tool_manager.list_tools():
+            tool.output_schema = {"type": "object", "additionalProperties": True}
+    except Exception:
+        logger.exception("could not publish generic tool output schemas")
+
     server.add_resource(
         FunctionResource(
             uri="flipper://safety-policy",

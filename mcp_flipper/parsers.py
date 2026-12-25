@@ -86,6 +86,7 @@ def normalize_device_info(parsed: Dict[str, Any]) -> Dict[str, Any]:
         "firmware_version": firmware,
         "radio_stack_version": radio or "unknown",
         "system_debug": bool(parsed.get("system.debug", 0)),
+        "hardware_region": parsed.get("hardware.region.provisioned", "unknown"),
     }
 
 
@@ -185,3 +186,54 @@ def parse_storage_stat(text: str) -> Dict[str, Any]:
             "free_kb": int(match.group(2)),
         }
     return {}
+
+
+def firmware_error(text: str, command: Optional[str] = None) -> Optional[str]:
+    """Return a known firmware failure line, or None.
+
+    D9-8 deliberately avoided a generic ``Error:`` prefix without a corpus.
+    This matches only signatures observed on 1.3.4: a usage block, an illegal
+    option, or the ``Cmd list:`` tail of a bare namespace. The caller decides
+    whether a command's output is allowed to contain these lines legitimately.
+    """
+    for line in _lines(text):
+        lowered = line.lower()
+        if (
+            lowered.startswith("usage:")
+            or lowered.startswith("error:")
+            or lowered.startswith("error ")
+            or lowered.startswith("absent")
+            or "illegal option" in lowered
+        ):
+            return line
+        if lowered == "cmd list:":
+            return line
+    return None
+
+
+_RSSI = re.compile(r"\bRSSI\s*:\s*(-?\d+(?:\.\d+)?)\s*dbm\b", re.IGNORECASE)
+_TUNED = re.compile(r"\b(?:freq(?:uency)?|tuned)\s*[:=]?\s*(\d{7,10})\b", re.IGNORECASE)
+
+
+def parse_rssi_report(text: str) -> Dict[str, Any]:
+    """Parse `rx_carrier` RSSI lines into structured samples.
+
+    The 1.3.4 CLI prints text such as `RSSI: -86.5dbm`. A tuned frequency is
+    included only when the firmware prints one; never infer it from the
+    requested command.
+    """
+    samples = [float(value) for value in _RSSI.findall(text)]
+    result: Dict[str, Any] = {}
+    if samples:
+        result.update(
+            {
+                "rssi_samples_db": samples,
+                "rssi_min_db": min(samples),
+                "rssi_max_db": max(samples),
+                "rssi_mean_db": round(sum(samples) / len(samples), 3),
+            }
+        )
+    tuned = _TUNED.search(text)
+    if tuned is not None:
+        result["tuned_hz"] = int(tuned.group(1))
+    return result

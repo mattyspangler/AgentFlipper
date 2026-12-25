@@ -16,14 +16,14 @@ def json_result(payload: Any, is_error: bool = False) -> CallToolResult:
     return CallToolResult(
         is_error=is_error,
         content=[TextContent(type="text", text=json.dumps(payload, indent=2))],
+        structured_content=payload if isinstance(payload, dict) else {"result": payload},
     )
 
 
-def invalid(command: str, message: str) -> CallToolResult:
-    return json_result(
-        refusal_for_code(command, "invalid_parameter", message=message),
-        is_error=True,
-    )
+def invalid(command: str, message: str, **fields: Any) -> CallToolResult:
+    body = refusal_for_code(command, "invalid_parameter", message=message)
+    body.update(fields)
+    return json_result(body, is_error=True)
 
 
 def not_connected(command: str) -> CallToolResult:

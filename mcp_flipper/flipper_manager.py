@@ -25,9 +25,11 @@ from config import DEFAULT_AUDIT_LOG_PATH, load_config
 from device import FlipperDevice, PyFlipperDevice
 from envelope import CONFIRM_PHRASE, confirm_phrase_ok, refusal
 from parsers import (
+    firmware_error,
     normalize_device_info,
     parse_device_info,
     parse_power_info,
+    parse_rssi_report,
     parse_storage_info,
     parse_storage_stat,
     parse_uptime,
@@ -457,10 +459,21 @@ class _Task:
             self.status = status
             return True
 
+    def firmware_error_text(self) -> Optional[str]:
+        return firmware_error("\n".join(self._snapshot_lines()), self.command)
+
     def status_dict(self) -> Dict[str, Any]:
         end = self.ended_at if self.ended_at is not None else time.monotonic()
-        return {
-            "success": self.status != "error",
+        failure = self.firmware_error_text()
+        command_ok: Optional[bool]
+        if self.status == "complete" and failure is None:
+            command_ok = True
+        elif self.status == "error" or failure is not None:
+            command_ok = False
+        else:
+            command_ok = None
+        result = {
+            "success": self.status != "error" and failure is None,
             "task_id": self.task_id,
             "command": self.command,
             "status": self.status,
@@ -470,6 +483,8 @@ class _Task:
             "truncated": self.truncated,
             "elapsed_s": round(end - self.started_at, 3),
             "error": self.error,
+            "firmware_error": failure,
+            "command_ok": command_ok,
             "max_duration_s": self.max_duration_s,
             "requested_max_duration_s": self.requested_max_duration_s,
             "effective_max_duration_s": self.effective_max_duration_s,
@@ -477,7 +492,10 @@ class _Task:
             "grant": self.grant,
             "approval": self.approval,
             "audit_failed": self.audit_failed,
+            "requested_hz": self.frequency_hz,
         }
+        result.update(parse_rssi_report("\n".join(self._snapshot_lines())))
+        return result
 
 
 class FlipperZeroManager:
@@ -1038,6 +1056,7 @@ class FlipperZeroManager:
                         message=f"Task {active} is running; stop it with scan_stop first.",
                     )
                     refused["task_id"] = active
+                    refused["retry_after_ms"] = 500
                     return refused
                 with self._write_lock:
                     self._buffer.clear()
@@ -1071,23 +1090,27 @@ class FlipperZeroManager:
             )
 
         response = raw[: -len(PROMPT)].decode("utf-8", errors="replace").strip()
+        failure = firmware_error(response, command)
+        command_ok = False if failure else None
         audit_failed = False
         if tier in _AUDITED_TIERS:
             audit_failed = not self._audit_allowed(
                 tier,
                 command,
-                "ok",
+                "failed" if failure else "ok",
                 int((time.monotonic() - started) * 1000),
                 authorization,
             )
         result = {
-            "success": True,
+            "success": failure is None,
             "response": response or "OK",
             "sent": True,
             "tier": tier,
             "transport_ok": True,
-            "command_ok": None,
+            "command_ok": command_ok,
         }
+        if failure:
+            result["firmware_error"] = failure
         if audit_failed:
             result["audit_failed"] = True
         return result
@@ -1176,6 +1199,7 @@ class FlipperZeroManager:
                 message=f"Task {active} is running; stop it first.",
             )
             refused["task_id"] = active
+            refused["retry_after_ms"] = 500
             return refused
 
         authorization = self._authorization(command)
@@ -1377,9 +1401,9 @@ class FlipperZeroManager:
         """
         result = self.send_command(command)
         if not result.get("success"):
-            if result.get("code") == "task_already_running":
-                return {}, result
-            return {}, None
+            # A stale/absent port must not be rendered as a half-filled
+            # placeholder device. Propagate the actionable failure.
+            return {}, result
         return parser(result.get("response", "")), None
 
     # --- reboot / reconnect ----------------------------------------------
@@ -1778,6 +1802,7 @@ class FlipperZeroManager:
             "status": "refused_input",
             "code": "task_already_running",
             "task_id": task_id,
+            "retry_after_ms": 500,
             "message": (
                 f"Task {task_id} is running; stop it or wait "
                 "for it to finish before starting another."
@@ -2125,7 +2150,11 @@ class FlipperZeroManager:
             elif not self._connected:
                 task.end("error", "device", error="device disconnected")
             elif saw_prompt:
-                task.end("complete", "prompt")
+                failure = task.firmware_error_text()
+                if failure:
+                    task.end("error", "firmware_usage", error=failure)
+                else:
+                    task.end("complete", "prompt")
             elif timed_out:
                 if cap_drained or not self._connected:
                     task.end("cancelled", "timeout")
@@ -2189,7 +2218,10 @@ class FlipperZeroManager:
         try:
             self._teardown_locked()
             if self._connect_locked():
-                return {"success": True}
+                if self.is_connected(probe=True):
+                    return {"success": True}
+                self._teardown_locked()
+                return {"success": False, "error": f"Connected but device did not answer on {self.port}"}
             return {"success": False, "error": f"Failed to connect on {self.port}"}
         finally:
             self._lifecycle_lock.release()

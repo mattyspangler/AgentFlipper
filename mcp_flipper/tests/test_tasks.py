@@ -105,14 +105,14 @@ def finished(manager, task_id):
 
 class TestStartTask:
     def test_returns_running_task_with_hex_id(self, manager):
-        result = manager.start_task("subghz rx 433920000")
+        result = manager.start_task("subghz rx 433920000 0")
         assert re.fullmatch(r"task_[0-9a-f]{8}", result["task_id"])
         assert result["status"] == "running"
         assert "started_at" in result
         manager.stop_task(result["task_id"])
 
     def test_second_start_refused_with_active_id(self, manager):
-        first = manager.start_task("subghz rx 433920000")
+        first = manager.start_task("subghz rx 433920000 0")
         second = manager.start_task("nfc detect")
         assert second["success"] is False
         assert second["code"] == "task_already_running"
@@ -123,9 +123,9 @@ class TestStartTask:
         m = make_manager(audit, QuietDevice(responses=["frame\n>:"]))
         assert m.connect() is True
         try:
-            first = m.start_task("subghz rx")
+            first = m.start_task("subghz rx 433920000 0")
             assert wait_for(finished(m, first["task_id"])) is True
-            second = m.start_task("subghz rx")
+            second = m.start_task("subghz rx 433920000 0")
             assert second["status"] == "running"
         finally:
             m.disconnect()
@@ -134,7 +134,7 @@ class TestStartTask:
 class TestTaskStatus:
     def test_running_accumulates_data(self, manager):
         manager._device._responses = ["a\nb\n", "c\n"]
-        result = manager.start_task("subghz rx")
+        result = manager.start_task("subghz rx 433920000 0")
         task_id = result["task_id"]
         status = manager.task_status(task_id)
         assert status["status"] in ("running", "complete")
@@ -142,7 +142,7 @@ class TestTaskStatus:
         status = manager.task_status(task_id)
         assert status["data"][:3] == ["a", "b", "c"]
         assert status["bytes_lost"] == 0
-        assert status["command"] == "subghz rx"
+        assert status["command"] == "subghz rx 433920000 0"
 
     def test_completes_when_prompt_arrives(self, audit):
         m = make_manager(audit, QuietDevice())
@@ -151,7 +151,7 @@ class TestTaskStatus:
         # scan for the scripted chunks.
         m._device._responses = ["one\n", "two\n>:"]
         try:
-            task_id = m.start_task("subghz rx")["task_id"]
+            task_id = m.start_task("subghz rx 433920000 0")["task_id"]
             assert wait_for(finished(m, task_id)) is True
             status = m.task_status(task_id)
             assert status["status"] == "complete"
@@ -164,7 +164,7 @@ class TestTaskStatus:
 
 class TestStopTask:
     def test_stop_cancels(self, manager):
-        task_id = manager.start_task("subghz rx")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         stopped = manager.stop_task(task_id)
         assert stopped == {"success": True, "task_id": task_id, "status": "cancelled"}
         status = manager.task_status(task_id)
@@ -175,7 +175,7 @@ class TestStopTask:
 
     def test_next_command_succeeds_after_stop(self, manager):
         manager._device.replies["led bl 0"] = ">:"
-        task_id = manager.start_task("subghz rx")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         assert manager.stop_task(task_id)["status"] == "cancelled"
         result = manager.send_command("led bl 0")
         assert result["success"] is True
@@ -198,7 +198,7 @@ class TestBufferBound:
     def test_overflow_drops_oldest(self, manager):
         lines = "".join(f"line{i}\n" for i in range(10_050))
         manager._device._responses = [lines, ">:"]
-        task_id = manager.start_task("subghz rx")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         assert wait_for(finished(manager, task_id)) is True
         status = manager.task_status(task_id)
         assert status["bytes_lost"] > 0
@@ -209,7 +209,7 @@ class TestBufferBound:
         # Ten 200 KB lines: only five fit under the 1 MiB budget, so five are
         # evicted. A line counter would report 5; the contract is bytes.
         manager._device._responses = ["x" * 200_000 + "\n"] * 10 + [">:"]
-        task_id = manager.start_task("subghz rx")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         assert wait_for(finished(manager, task_id)) is True
         status = manager.task_status(task_id)
         assert len(status["data"]) == 5
@@ -217,7 +217,7 @@ class TestBufferBound:
 
     def test_over_cap_single_line_is_truncated_not_dropped(self, manager):
         manager._device._responses = ["q" * (2 * 1024 * 1024) + "\n", ">:"]
-        task_id = manager.start_task("subghz rx")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         assert wait_for(finished(manager, task_id)) is True
         status = manager.task_status(task_id)
         assert len(status["data"]) == 1
@@ -229,7 +229,7 @@ class TestBufferBound:
     def test_pending_tail_is_bounded(self, manager):
         # 8 MiB with no newline: the unterminated tail must be capped too.
         manager._device._responses = ["z" * (8 * 1024 * 1024), ">:"]
-        task_id = manager.start_task("subghz rx")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         assert wait_for(finished(manager, task_id)) is True
         task = manager._task
         assert len(task._pending) == MAX_TASK_BYTES
@@ -244,7 +244,7 @@ class TestTaskRetention:
         m = make_manager(audit, QuietDevice(responses=["one\n", "two\n>:"]))
         assert m.connect() is True
         try:
-            task_id = m.start_task("subghz rx")["task_id"]
+            task_id = m.start_task("subghz rx 433920000 0")["task_id"]
             assert wait_for(finished(m, task_id)) is True
             before = m.task_status(task_id)["data"]
             time.sleep(0.15)
@@ -258,7 +258,7 @@ class TestTaskRetention:
         m = make_manager(audit, QuietDevice(responses=["one\n>:"]))
         assert m.connect() is True
         try:
-            task_id = m.start_task("subghz rx")["task_id"]
+            task_id = m.start_task("subghz rx 433920000 0")["task_id"]
             assert wait_for(finished(m, task_id)) is True
             first = m.task_status(task_id)["elapsed_s"]
             time.sleep(0.15)
@@ -275,7 +275,7 @@ class TestEndedBy:
         m = make_manager(audit, QuietDevice())
         assert m.connect() is True
         try:
-            task_id = m.start_task("subghz rx")["task_id"]
+            task_id = m.start_task("subghz rx 433920000 0")["task_id"]
             time.sleep(TASK_IDLE_TIMEOUT + 0.3)
             status = m.task_status(task_id)
             assert status["status"] == "running"
@@ -288,7 +288,7 @@ class TestEndedBy:
         m = make_manager(audit, QuietDevice(responses=["frame\n>:"]))
         assert m.connect() is True
         try:
-            task_id = m.start_task("subghz rx")["task_id"]
+            task_id = m.start_task("subghz rx 433920000 0")["task_id"]
             assert wait_for(finished(m, task_id)) is True
             status = m.task_status(task_id)
         finally:
@@ -303,7 +303,7 @@ class TestEndedBy:
         m = make_manager(audit, QuietDevice(replies={"\x03": ">:"}))
         assert m.connect() is True
         try:
-            task_id = m.start_task("subghz rx", scan_timeout=0.2)["task_id"]
+            task_id = m.start_task("subghz rx 433920000 0", scan_timeout=0.2)["task_id"]
             assert wait_for(finished(m, task_id)) is True
             status = m.task_status(task_id)
         finally:
@@ -317,7 +317,7 @@ class TestEndedBy:
         m = make_manager(audit, QuietDevice())
         assert m.connect() is True
         try:
-            task_id = m.start_task("subghz rx")["task_id"]
+            task_id = m.start_task("subghz rx 433920000 0")["task_id"]
             manager_stopped = m.stop_task(task_id)
             status = m.task_status(task_id)
         finally:
@@ -332,7 +332,7 @@ class TestStartNotConnected:
     def test_not_connected_does_not_construct_task(self, audit):
         m = make_manager(audit, QuietDevice())
         assert m.is_connected() is False
-        result = m.start_task("subghz rx")
+        result = m.start_task("subghz rx 433920000 0")
         assert result["success"] is False
         assert result["code"] == "not_connected"
         assert m._task is None
@@ -340,7 +340,7 @@ class TestStartNotConnected:
 
 class TestShutdown:
     def test_shutdown_stops_task_and_joins_reader(self, manager):
-        task_id = manager.start_task("subghz rx")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         reader = manager._reader_thread
         assert reader is not None
         manager.shutdown()
@@ -351,7 +351,7 @@ class TestShutdown:
 
 class TestDisconnectStopsTask:
     def test_disconnect_cancels_running_task(self, manager):
-        task_id = manager.start_task("subghz rx")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         manager.disconnect()
         assert manager.task_status(task_id)["status"] == "cancelled"
         assert manager.is_connected() is False
@@ -428,7 +428,7 @@ class TestTaskGate:
         m = make_manager(audit, QuietDevice(responses=["frame\n>:"]))
         assert m.connect() is True
         try:
-            task_id = m.start_task("subghz rx 433920000")["task_id"]
+            task_id = m.start_task("subghz rx 433920000 0")["task_id"]
             assert wait_for(finished(m, task_id)) is True
         finally:
             m.disconnect()
@@ -472,13 +472,13 @@ class TestStopTaskRaces:
     """D5-21: stop uses timeout+flag; it never closes the port to interrupt."""
 
     def test_stop_keeps_connection_alive(self, manager):
-        task_id = manager.start_task("subghz rx 433920000")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         stopped = manager.stop_task(task_id)
         assert stopped == {"success": True, "task_id": task_id, "status": "cancelled"}
         assert manager.is_connected() is True
 
     def test_stop_returns_internal_error_when_thread_will_not_exit(self, manager):
-        task_id = manager.start_task("subghz rx 433920000")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         task = manager._task
         alive = type("Alive", (), {"is_alive": lambda self: True, "join": lambda self, timeout=None: None})()
         task.thread = alive
@@ -606,7 +606,7 @@ class TestGatedStreaming:
         )
 
     def test_ungated_stream_has_no_default_cap(self, manager):
-        result = manager.start_task("subghz rx 433920000")
+        result = manager.start_task("subghz rx 433920000 0")
         assert result["max_duration_s"] is None
         manager.stop_task(result["task_id"])
 
@@ -647,7 +647,7 @@ class TestGatedStreaming:
 
 class TestFirstTerminalWins:
     def test_late_end_is_ignored(self):
-        task = _Task("subghz rx")
+        task = _Task("subghz rx 433920000 0")
         assert task.end("complete", "prompt") is True
         assert task.end("error", "stop_failed", error="late") is False
         status = task.status_dict()
@@ -669,7 +669,7 @@ class FakeThread:
 
 class TestBusStuckGuard:
     def test_failed_stop_blocks_every_wire_writer(self, manager):
-        task_id = manager.start_task("subghz rx 433920000")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         fake = FakeThread(alive=True)
         manager._task.thread = fake
         stopped = manager.stop_task(task_id)
@@ -678,7 +678,7 @@ class TestBusStuckGuard:
 
         writers = [
             lambda: manager.send_command("led bl 255"),
-            lambda: manager.start_task("subghz rx"),
+            lambda: manager.start_task("subghz rx 433920000 0"),
             lambda: manager.storage_write("/ext/f.txt", "hi"),
             lambda: manager.power_off(allow_transmit=True, confirm="TRANSMIT"),
             lambda: manager.reboot(
@@ -691,7 +691,7 @@ class TestBusStuckGuard:
             assert result.get("status") == "stop_failed", result
 
     def test_disconnect_clears_after_thread_is_dead(self, manager):
-        task_id = manager.start_task("subghz rx 433920000")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         fake = FakeThread(alive=True)
         manager._task.thread = fake
         manager.stop_task(task_id)
@@ -760,7 +760,7 @@ class TestRebootProof:
         assert read_audit(audit)[-1]["result"] == "unverified"
 
     def test_refuses_while_task_runs(self, manager):
-        task_id = manager.start_task("subghz rx 433920000")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         try:
             result = manager.reboot(
                 mode="normal", allow_transmit=True, confirm="TRANSMIT"
@@ -940,7 +940,7 @@ class TestStorageWrite:
         assert m._device.written == []
 
     def test_refused_while_task_running(self, manager):
-        task_id = manager.start_task("subghz rx 433920000")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         result = manager.storage_write("/ext/f.txt", "hi")
         assert result["code"] == "task_already_running"
         assert result["task_id"] == task_id
@@ -1006,3 +1006,34 @@ class TestFrozenOverrideAudit:
             assert entry["override_reason"] == "original enclosure authorization"
         assert any(e["phase"] == "start" for e in entries)
         assert any(e["phase"] == "end" for e in entries)
+
+
+def test_firmware_usage_ends_task_with_error(audit):
+    m = make_manager(audit, QuietDevice(responses=["Usage: nfc <cmd>\n>:"]))
+    assert m.connect() is True
+    try:
+        task_id = m.start_task("nfc")["task_id"]
+        assert wait_for(finished(m, task_id)) is True
+        status = m.task_status(task_id)
+    finally:
+        m.disconnect()
+    assert status["status"] == "error"
+    assert status["ended_by"] == "firmware_usage"
+    assert status["command_ok"] is False
+    assert status["firmware_error"].startswith("Usage:")
+
+
+def test_rx_task_reports_tuned_frequency(audit):
+    m = make_manager(
+        audit,
+        QuietDevice(responses=["Listening at frequency: 317999725\n>:" ]),
+    )
+    assert m.connect() is True
+    try:
+        task_id = m.start_task("subghz rx 318000000 0")["task_id"]
+        assert wait_for(finished(m, task_id)) is True
+        status = m.task_status(task_id)
+    finally:
+        m.disconnect()
+    assert status["requested_hz"] == 318000000
+    assert status["tuned_hz"] == 317999725

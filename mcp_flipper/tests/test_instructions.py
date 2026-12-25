@@ -35,8 +35,16 @@ class TestStaticRules:
             assert tier in text
         assert "read" in text and "mutate" in text
 
+    def test_probe_protocol_is_present(self):
+        text = instructions_for(cfg())
+        assert "Debug-off usage is incomplete" in text
+        assert "command_ok:false" in text
+        assert "sysctl_debug(on=True)" in text
+        assert "One device call at a time" in text
+        assert "Observe commands" in text
+
     def test_preamble_identical_across_modes(self):
-        preamble = instructions_for(cfg()).split(" read / mutate")[0]
+        preamble = instructions_for(cfg()).splitlines()[0]
         for config in (
             cfg(read_only=True),
             cfg(approval={"mode": "auto"}),

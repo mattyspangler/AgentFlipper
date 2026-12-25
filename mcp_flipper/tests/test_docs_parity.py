@@ -20,6 +20,7 @@ SPECS_DIR = Path(__file__).resolve().parents[2] / "docs" / "tools"
 CORE_TOOL_NAMES = {
     "raw_command",
     "capture",
+    "capabilities",
     "device_info",
     "reboot",
     "reconnect",

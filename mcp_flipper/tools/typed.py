@@ -8,6 +8,7 @@ the command result.
 
 import posixpath
 import re
+import time
 from typing import Literal, Optional
 
 from mcp.types import CallToolResult, ToolAnnotations
@@ -184,6 +185,44 @@ def _run_gpio(deps, command: str) -> CallToolResult:
             is_error=True,
         )
     return json_result(entry, is_error=manager_failed(entry))
+
+
+def _debug_preflight(deps, command: str, frequency: Optional[int] = None):
+    """Return a refusal when debug mode is required and not enabled."""
+    if not deps.manager.is_connected():
+        return not_connected(command)
+    active_fn = getattr(deps.manager, "active_task_id", None)
+    if callable(active_fn):
+        try:
+            active = active_fn()
+        except Exception:
+            active = None
+        if isinstance(active, str) and active:
+            body = refusal_for_code(
+                command,
+                "task_already_running",
+                message=f"Task {active} is running; stop it before {command}.",
+            )
+            body["frequency_hz"] = frequency
+            return json_result(body, is_error=True)
+    info = deps.manager.device_info()
+    if not isinstance(info, dict):
+        return invalid(command, "device_info returned no usable data.")
+    if manager_failed(info):
+        return json_result(info, is_error=True)
+    debug = info.get("system_debug")
+    if debug is None:
+        system = info.get("system")
+        if isinstance(system, dict):
+            debug = system.get("debug")
+    if debug is None or debug == 0:
+        return invalid(
+            command,
+            "system debug mode is off (system_debug is missing/None/0); "
+            "call sysctl_debug(on=True) before this command.",
+            frequency_hz=frequency,
+        )
+    return None
 
 
 def build_tools(deps) -> list:
@@ -527,13 +566,142 @@ def build_tools(deps) -> list:
         """Close the running app (bounded)."""
         return run_bounded(deps, "loader close")
 
+    def subghz_rx_carrier(
+        frequency: int,
+        max_duration_s: Optional[float] = None,
+    ) -> CallToolResult:
+        """Hold a receive carrier and stream RSSI (debug-gated, observe).
+
+        This is passive: no emit approval. Debug mode must be enabled first;
+        this tool never enables it automatically.
+        """
+        if not _frequency(frequency):
+            return invalid("subghz rx_carrier", "frequency must be a positive integer in Hz.")
+        refusal = _debug_preflight(deps, "subghz rx_carrier", frequency)
+        if refusal is not None:
+            return refusal
+        return run_stream(
+            deps,
+            f"subghz rx_carrier {frequency}",
+            False,
+            None,
+            max_duration_s,
+        )
+
+    def _wait_task(deps, task_id: str, window_s: float):
+        """Wait for a short observe task; stop it if the window expires."""
+        deadline = time.monotonic() + max(window_s + 2.0, 2.0)
+        status = deps.manager.task_status(task_id)
+        while status.get("status") == "running" and time.monotonic() < deadline:
+            time.sleep(0.05)
+            status = deps.manager.task_status(task_id)
+        if status.get("status") == "running":
+            deps.manager.stop_task(task_id)
+            status = deps.manager.task_status(task_id)
+        return status
+
+    def subghz_listen(
+        frequency: int,
+        duration_s: float = 5.0,
+    ) -> CallToolResult:
+        """Observe RSSI on one frequency for a bounded window (debug-gated)."""
+        if not _frequency(frequency):
+            return invalid("subghz listen", "frequency must be a positive integer in Hz.")
+        if (
+            isinstance(duration_s, bool)
+            or not isinstance(duration_s, (int, float))
+            or duration_s <= 0
+            or duration_s > 60
+        ):
+            return invalid("subghz listen", "duration_s must be 0 < seconds <= 60.")
+        refusal = _debug_preflight(deps, "subghz listen", frequency)
+        if refusal is not None:
+            return refusal
+        started = deps.manager.start_task(
+            f"subghz rx_carrier {frequency}", max_duration_s=float(duration_s)
+        )
+        if started.get("success") is False or started.get("status") != "running":
+            return json_result(started, is_error=manager_failed(started))
+        status = _wait_task(deps, started["task_id"], float(duration_s))
+        return json_result(status, is_error=manager_failed(status))
+
+    def subghz_sweep(
+        frequencies: list[int],
+        dwell_s: float = 1.0,
+    ) -> CallToolResult:
+        """Observe RSSI across up to 64 frequencies (debug-gated)."""
+        if not isinstance(frequencies, list) or not frequencies or len(frequencies) > 64:
+            return invalid("subghz sweep", "frequencies must be a non-empty list of <= 64 values.")
+        if any(not _frequency(freq) for freq in frequencies):
+            return invalid("subghz sweep", "every frequency must be a positive integer in Hz.")
+        if (
+            isinstance(dwell_s, bool)
+            or not isinstance(dwell_s, (int, float))
+            or dwell_s <= 0
+            or dwell_s > 30
+        ):
+            return invalid("subghz sweep", "dwell_s must be 0 < seconds <= 30.")
+        if len(frequencies) * float(dwell_s) > 120:
+            return invalid(
+                "subghz sweep",
+                "total sweep window exceeds 120 s; use fewer frequencies or shorter dwell.",
+            )
+        refusal = _debug_preflight(deps, "subghz sweep")
+        if refusal is not None:
+            return refusal
+        results = []
+        for frequency in frequencies:
+            started = deps.manager.start_task(
+                f"subghz rx_carrier {frequency}", max_duration_s=float(dwell_s)
+            )
+            if started.get("success") is False or started.get("status") != "running":
+                results.append({"requested_hz": frequency, "error": started})
+                continue
+            status = _wait_task(deps, started["task_id"], float(dwell_s))
+            row = {
+                "requested_hz": frequency,
+                "task_id": status.get("task_id"),
+                "status": status.get("status"),
+                "tuned_hz": status.get("tuned_hz"),
+                "rssi_min_db": status.get("rssi_min_db"),
+                "rssi_max_db": status.get("rssi_max_db"),
+                "rssi_mean_db": status.get("rssi_mean_db"),
+                "rssi_samples_db": status.get("rssi_samples_db", []),
+                "error": status.get("error"),
+                "firmware_error": status.get("firmware_error"),
+            }
+            results.append(row)
+        return json_result({"dwell_s": dwell_s, "results": results})
+
+    def subghz_tx_carrier(
+        frequency: int,
+        allow_transmit: bool = False,
+        confirm: Optional[str] = None,
+    ) -> CallToolResult:
+        """Hold an emit carrier (debug-gated, transmit)."""
+        if not _frequency(frequency):
+            return invalid("subghz tx_carrier", "frequency must be a positive integer in Hz.")
+        refusal = _debug_preflight(deps, "subghz tx_carrier", frequency)
+        if refusal is not None:
+            return refusal
+        return run_bounded(
+            deps,
+            f"subghz tx_carrier {frequency}",
+            allow_transmit,
+            confirm,
+        )
+
     def subghz_rx_raw(
         frequency: int,
         allow_transmit: bool = False,
         confirm: Optional[str] = None,
         max_duration_s: Optional[float] = None,
     ) -> CallToolResult:
-        """Listen with the raw sub-GHz decoder until stopped (streaming)."""
+        """Listen with the raw sub-GHz decoder until stopped (streaming).
+
+        The device streams samples; it does not write a `.sub` file. Persist
+        host-side or use a dedicated raw-to-file tool when available.
+        """
         if not _frequency(frequency):
             return invalid("subghz rx raw", "frequency must be a positive integer in Hz.")
         return run_stream(
@@ -774,18 +942,22 @@ def build_tools(deps) -> list:
     tools = [
         (subghz_tx, "subghz_tx", DESTRUCTIVE),
         (subghz_tx_from_file, "subghz_tx_from_file", DESTRUCTIVE),
-        (subghz_rx, "subghz_rx", WRITES),
-        (subghz_rx_raw, "subghz_rx_raw", WRITES),
+        (subghz_rx, "subghz_rx", READ_ONLY),
+        (subghz_rx_raw, "subghz_rx_raw", READ_ONLY),
         (subghz_decode_raw, "subghz_decode_raw", READ_ONLY),
+        (subghz_rx_carrier, "subghz_rx_carrier", READ_ONLY),
+        (subghz_tx_carrier, "subghz_tx_carrier", DESTRUCTIVE),
+        (subghz_listen, "subghz_listen", READ_ONLY),
+        (subghz_sweep, "subghz_sweep", READ_ONLY),
         (ir_tx, "ir_tx", DESTRUCTIVE),
-        (ir_rx, "ir_rx", WRITES),
+        (ir_rx, "ir_rx", READ_ONLY),
         (ir_decode, "ir_decode", WRITES),
         (ir_universal_list, "ir_universal_list", READ_ONLY),
         (ir_universal_send, "ir_universal_send", DESTRUCTIVE),
-        (rfid_read, "rfid_read", WRITES),
+        (rfid_read, "rfid_read", READ_ONLY),
         (rfid_emulate, "rfid_emulate", DESTRUCTIVE),
         (rfid_write, "rfid_write", WRITES),
-        (ikey_read, "ikey_read", WRITES),
+        (ikey_read, "ikey_read", READ_ONLY),
         (ikey_emulate, "ikey_emulate", DESTRUCTIVE),
         (ikey_write, "ikey_write", DESTRUCTIVE),
         (rfid_raw_analyze, "rfid_raw_analyze", READ_ONLY),
@@ -811,9 +983,9 @@ def build_tools(deps) -> list:
         (gpio_set, "gpio_set", WRITES),
         (gpio_read, "gpio_read", READ_ONLY),
         (power_off, "power_off", DESTRUCTIVE),
-        (log, "log", WRITES),
-        (input_dump, "input_dump", WRITES),
-        (top, "top", WRITES),
+        (log, "log", READ_ONLY),
+        (input_dump, "input_dump", READ_ONLY),
+        (top, "top", READ_ONLY),
         (onewire_search, "onewire_search", READ_ONLY),
         (i2c, "i2c", WRITES),
         (loader_list, "loader_list", READ_ONLY),

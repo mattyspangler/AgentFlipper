@@ -22,19 +22,30 @@ casual YAML changes; `flipper://safety-policy` mirrors them read-only.
 import copy
 import posixpath
 import re
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple
 
-from config import BLOCKED_BANDS, DEFAULT_CONFIG, REGIONAL_ISM
+from config import (
+    BLOCKED_BANDS,
+    BLOCKED_EMIT,
+    DEFAULT_CONFIG,
+    REGIONAL_ISM,
+    RESTRICTED_OBSERVE,
+    SENSITIVE_OBSERVE,
+)
 from envelope import CONFIRM_PHRASE, confirm_phrase_ok, refusal
 from tiers import (
+    BARE_VERBS,
     IR_UNIVERSAL_PREFIXES,
     Tier,
+    UNDERSCORE_ALIASES,
     canonicalize_tokens,
     match_ir_universal,
     match_tier,
 )
 
 MAX_COMMAND_BYTES = 512
+
+Effect = Literal["observe", "emit", "spoof", "destroy", "configure"]
 
 # Code-owned fixed-frequency commands. `nfc field` is band-evaluable at
 # 13.56 MHz; IR transmits carry no RF band and are handled separately with a
@@ -130,6 +141,16 @@ def _prefix_match(low_tokens: List[str], prefix: str) -> bool:
     return low_tokens[: len(parts)] == parts
 
 
+def _is_observe(low_tokens: List[str]) -> bool:
+    """Vetted passive receive shapes (canonicalized tokens)."""
+    return low_tokens[:2] == ["subghz", "rx"]
+
+
+def _is_rf_observe(low_tokens: List[str]) -> bool:
+    """Observe shapes that require a frequency and a band check."""
+    return _is_observe(low_tokens)
+
+
 def _normalized_path(token: str) -> str:
     """POSIX-normalize a command token so `..`/`//` cannot hide `/int`."""
     path = posixpath.normpath(token.replace("\\", "/"))
@@ -152,6 +173,44 @@ def _find_blocked_band(freq: int) -> Optional[Tuple[int, int, str]]:
         if _frequency_in_band(freq, band):
             return band
     return None
+
+
+def _find_restricted_observe(freq: int) -> Optional[Tuple[int, int, str]]:
+    for band in RESTRICTED_OBSERVE:
+        if _frequency_in_band(freq, band):
+            return band
+    return None
+
+
+def _find_sensitive_observe(freq: int) -> Optional[Tuple[int, int, str]]:
+    for band in SENSITIVE_OBSERVE:
+        if _frequency_in_band(freq, band):
+            return band
+    return None
+
+
+def band_status(freq: Optional[int], effect: Effect) -> str:
+    """Policy status for a requested frequency and effect.
+
+    Config-independent: the resolver applies the live emit grants separately.
+    """
+    if freq is None:
+        return "unknown"
+    if not _cc1101_plausible(freq):
+        return "out_of_range"
+    if effect == "observe":
+        if _find_restricted_observe(freq) is not None:
+            return "restricted_observe"
+        if _find_sensitive_observe(freq) is not None:
+            return "sensitive_observe"
+        return "allowed"
+    if effect == "emit":
+        if _find_blocked_band(freq) is not None:
+            return "blocked_emit"
+        if not _frequency_is_pre_authorized(freq):
+            return "outside_emit_allowlist"
+        return "allowed"
+    return "allowed"
 
 
 def _band_label(band: Tuple[int, int, str]) -> str:
@@ -266,6 +325,16 @@ def _has_unparseable_frequency(command: str) -> bool:
     """
     parts = canonicalize_tokens(command.strip().split())
     low = [p.lower() for p in parts]
+    if _is_observe(low):
+        if low[:3] == ["subghz", "rx", "raw"] or low[:3] == ["subghz", "rx", "carrier"]:
+            index = 3
+        elif low[:2] == ["subghz", "rx"]:
+            index = 2
+        else:
+            return False
+        if index >= len(parts):
+            return False
+        return _frequency_from_token(parts[index], strict=True) is None
     if low[:4] == ["subghz", "tx", "from", "file"]:
         return False
     if low[:3] == ["subghz", "tx", "carrier"]:
@@ -367,6 +436,19 @@ def _is_loader_transmit(low_tokens: List[str]) -> bool:
     )
 
 
+def _observe_frequency(low_tokens: List[str]) -> Optional[int]:
+    """Strict requested frequency for a passive receive shape."""
+    if low_tokens[:3] in (["subghz", "rx", "raw"], ["subghz", "rx", "carrier"]):
+        index = 3
+    elif low_tokens[:2] == ["subghz", "rx"]:
+        index = 2
+    else:
+        return None
+    if index >= len(low_tokens):
+        return None
+    return _frequency_from_token(low_tokens[index], strict=True)
+
+
 def frequency_hz(command: str) -> Optional[int]:
     """Frequency in Hz for a command, or None.
 
@@ -376,6 +458,8 @@ def frequency_hz(command: str) -> Optional[int]:
     low = _tokens(command)
     if not low:
         return None
+    if _is_observe(low):
+        return _observe_frequency(low)
     key = " ".join(low)
     if key in FIXED_FREQUENCY_HZ:
         return FIXED_FREQUENCY_HZ[key]
@@ -464,18 +548,38 @@ def classify(command: str) -> Tier:
             if any(word in _DESTRUCTIVE_WORDS for word in args):
                 return "destroy"
         # Rule 4: a non-transmit command carrying a frequency is silently
-        # emitting RF (e.g. a `.sub` replay). A blocked band always escalates;
-        # a frequency outside the ISM/human-authorized allowlist escalates too
-        # and then needs approval.
-        freq = _scan_frequency_tokens(command)
-        if freq is not None:
-            if (
-                _find_blocked_band(freq) is not None
-                or not _frequency_is_pre_authorized(freq)
-            ):
-                return "transmit"
+        # emitting RF (e.g. a `.sub` replay). Vetted passive receive is the
+        # exception: it is not emission. Its blocked/restricted policy is
+        # applied by resolve_authorization with the full band table.
+        if not _is_observe(low):
+            freq = _scan_frequency_tokens(command)
+            if freq is not None:
+                if (
+                    _find_blocked_band(freq) is not None
+                    or not _frequency_is_pre_authorized(freq)
+                ):
+                    return "transmit"
 
     return tier
+
+
+def effect_for(command: str) -> Effect:
+    """Classify the action effect without replacing the tier ladder."""
+    low = _tokens(command)
+    if not low:
+        return "destroy"
+    tier = classify(command)
+    if tier == "destroy":
+        return "destroy"
+    if _is_observe(low):
+        return "observe"
+    if tier == "transmit":
+        return "emit"
+    if tier == "spoof":
+        return "spoof"
+    if tier == "mutate":
+        return "configure"
+    return "observe"
 
 
 def _frequency_is_pre_authorized(freq: int) -> bool:
@@ -673,6 +777,8 @@ def resolve_authorization(
     safety = _safety_section(config)
     result: Dict[str, Any] = {
         "tier": None,
+        "effect": None,
+        "band_status": None,
         "frequency_hz": None,
         "frequency_known": False,
         "blocked_band": None,
@@ -691,9 +797,71 @@ def resolve_authorization(
         return result
 
     tier = classify(command)
+    effect = effect_for(command)
     freq = frequency_hz(command)
     known = frequency_known(command)
-    result.update(tier=tier, frequency_hz=freq, frequency_known=known)
+    status = band_status(freq, effect)
+    result.update(
+        tier=tier,
+        effect=effect,
+        band_status=status,
+        frequency_hz=freq,
+        frequency_known=known,
+    )
+
+    if effect == "observe":
+        # Observe is not emission. It must still check the receive policy
+        # explicitly; the ordinary read path would otherwise bypass the
+        # blocked/restricted bands entirely.
+        low = _tokens(command)
+        if _is_rf_observe(low):
+            if freq is None:
+                result.update(grant="none")
+                result["refusal"] = refusal(
+                    command,
+                    "refused_input",
+                    "observe_frequency_unknown",
+                    tier,
+                    None,
+                    (
+                        "The receive frequency is missing or could not be "
+                        "parsed; refusing rather than skipping the receive "
+                        "band policy."
+                    ),
+                )
+                return result
+            if status == "out_of_range":
+                result.update(grant="none")
+                result["refusal"] = refusal(
+                    command,
+                    "refused_input",
+                    "observe_out_of_range",
+                    tier,
+                    freq,
+                    (
+                        f"{freq} Hz is outside the CC1101 receive windows; "
+                        "the device cannot tune it."
+                    ),
+                )
+                return result
+            if status == "restricted_observe":
+                band = _find_restricted_observe(freq)
+                result.update(grant="none", blocked_band=band)
+                result["refusal"] = refusal(
+                    command,
+                    "refused_input",
+                    "observe_restricted",
+                    tier,
+                    freq,
+                    (
+                        f"Receive on {freq} Hz is restricted by policy"
+                        + (f" ({band[2]})" if band is not None else "")
+                        + "; this is not an emission approval path."
+                    ),
+                )
+                return result
+        result.update(allowed=True, grant="n/a", approval="n/a")
+        return result
 
     if tier not in _HIGH_RISK_TIERS:
         result.update(allowed=True, grant="n/a", approval="n/a")
@@ -749,6 +917,25 @@ def resolve_authorization(
         grant, _entry = standing
         result.update(grant=grant, approval="standing", allowed=True)
         return result
+
+    # A concrete emit frequency outside the configured allowlist is not
+    # approvable one-time: approval cannot make an unauthorized band legal.
+    if tier == "transmit" and freq is not None and blocked is None:
+        if _one_time_band_grant(safety, freq) is None:
+            result.update(grant="none", approval="n/a")
+            result["refusal"] = refusal(
+                command,
+                "refused_input",
+                "band_not_allowed",
+                tier,
+                freq,
+                (
+                    f"{freq} Hz is outside the configured emit allowlist. "
+                    "Add an allowed_tx_bands or human_authorized entry; "
+                    "one-time approval cannot override the band policy."
+                ),
+            )
+            return result
 
     if tier == "transmit":
         if blocked is not None and override is None:
@@ -917,3 +1104,131 @@ def is_safety_active() -> bool:
         )
     except Exception:  # pragma: no cover - defensive: any error means inactive
         return False
+
+
+_DEBUG_COMMANDS = {
+    ("subghz", "rx", "carrier"),
+    ("subghz", "tx", "carrier"),
+    ("nfc", "field"),
+}
+
+
+def known_command(command: str) -> bool:
+    """True when the classifier table recognizes the command verb."""
+    tokens = canonicalize_tokens(command.strip().split())
+    if not tokens:
+        return False
+    return match_tier(tokens) is not None or match_ir_universal(tokens) is not None
+
+
+def _spelling_error(raw: List[str], low: List[str]) -> Optional[str]:
+    """Return the firmware spelling when a spaced multi-word alias was used."""
+    if len(raw) < 2 or len(low) < 2:
+        return None
+    raw_second = raw[1].lower()
+    for (namespace, alias), canonical in UNDERSCORE_ALIASES.items():
+        if low[: len(canonical)] != list(canonical):
+            continue
+        if namespace != low[0].lower():
+            continue
+        if raw_second == canonical[1].lower() and raw_second != alias.lower():
+            return f"{namespace} {alias}"
+    return None
+
+
+def _freq(token: str) -> Optional[int]:
+    return _frequency_from_token(token, strict=True)
+
+
+def check_syntax(command: str) -> Dict[str, Any]:
+    """Return syntax metadata without touching the device."""
+    raw = command.strip().split()
+    low = canonicalize_tokens(raw)
+    result: Dict[str, Any] = {
+        "known_command": known_command(command),
+        "syntax_valid": None,
+        "missing_args": [],
+        "invalid_args": [],
+        "expected_spelling": None,
+        "requires_debug": (
+            tuple(low[:3]) in _DEBUG_COMMANDS or tuple(low[:2]) in _DEBUG_COMMANDS
+        ),
+    }
+    if not result["known_command"]:
+        return result
+
+    spelling = _spelling_error(raw, low)
+    if spelling is not None:
+        result["expected_spelling"] = spelling
+        result["syntax_valid"] = False
+        return result
+
+    if len(low) == 1 and low[0] in BARE_VERBS:
+        result["syntax_valid"] = False
+        result["missing_args"] = ["subcommand"]
+        return result
+
+    valid: Optional[bool] = None
+    missing: List[str] = []
+    invalid: List[str] = []
+
+    if low[:2] == ["subghz", "rx"]:
+        if low[:3] in (["subghz", "rx", "raw"], ["subghz", "rx", "carrier"]):
+            valid = len(low) >= 4
+            if len(low) < 4:
+                missing.append("frequency")
+            elif _freq(low[3]) is None:
+                invalid.append("frequency")
+        else:
+            valid = len(low) >= 4
+            if len(low) < 3:
+                missing.append("frequency")
+            elif _freq(low[2]) is None:
+                invalid.append("frequency")
+            if len(low) < 4:
+                missing.append("device")
+            elif low[3] not in ("0", "1"):
+                invalid.append("device")
+    elif low[:2] == ["subghz", "tx"]:
+        if low[:3] == ["subghz", "tx", "from"]:
+            valid = len(low) >= 7
+            if len(low) < 5:
+                missing.append("path")
+            if len(low) < 6:
+                missing.append("repeat")
+            if len(low) < 7:
+                missing.append("device")
+            elif low[6] not in ("0", "1"):
+                invalid.append("device")
+        elif low[:3] == ["subghz", "tx", "carrier"]:
+            valid = len(low) >= 4
+            if len(low) < 4:
+                missing.append("frequency")
+            elif _freq(low[3]) is None:
+                invalid.append("frequency")
+        else:
+            valid = len(low) >= 7
+            if len(low) < 3:
+                missing.append("key")
+            if len(low) < 4:
+                missing.append("frequency")
+            elif _freq(low[3]) is None:
+                invalid.append("frequency")
+            if len(low) < 7:
+                missing.append("device")
+            elif low[6] not in ("0", "1"):
+                invalid.append("device")
+    elif low[:3] == ["subghz", "decode", "raw"]:
+        valid = len(low) >= 3
+        if len(low) < 3:
+            missing.append("path")
+    elif low[:3] == ["bt", "hci", "info"]:
+        valid = len(low) == 3
+    elif low[:2] == ["nfc", "field"]:
+        valid = len(low) == 2
+
+    if valid is not None:
+        result["syntax_valid"] = bool(valid and not missing and not invalid)
+        result["missing_args"] = missing
+        result["invalid_args"] = invalid
+    return result

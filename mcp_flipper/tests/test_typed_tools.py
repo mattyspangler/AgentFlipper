@@ -62,6 +62,26 @@ class FakeManager:
             "max_duration_s": max_duration_s,
         }
 
+    def task_status(self, task_id):
+        self.calls.append(("task_status", task_id))
+        return {
+            "success": True,
+            "task_id": task_id,
+            "status": "complete",
+            "ended_by": "prompt",
+            "data": ["RSSI: -86.5dbm", "RSSI: -82.0dbm", "Freq: 433919830"],
+            "tuned_hz": 433919830,
+            "rssi_samples_db": [-86.5, -82.0],
+            "rssi_min_db": -86.5,
+            "rssi_max_db": -82.0,
+            "rssi_mean_db": -84.25,
+            "command_ok": True,
+        }
+
+    def stop_task(self, task_id):
+        self.calls.append(("stop_task", task_id))
+        return {"success": True, "task_id": task_id, "status": "cancelled"}
+
     def storage_write(self, path, content):
         self.calls.append(("storage_write", path, content))
         self.storage = (path, content)
@@ -100,6 +120,8 @@ class TestBuiltCommandTiers:
             ("subghz_rx", {"frequency": 433920000}, "read"),
             ("subghz_rx_raw", {"frequency": 433920000}, "read"),
             ("subghz_decode_raw", {"path": "/ext/x.raw"}, "read"),
+            ("subghz_rx_carrier", {"frequency": 433920000}, "read"),
+            ("subghz_tx_carrier", {"frequency": 433920000}, "transmit"),
             ("ir_tx", {"protocol": "nec", "address": "0x01", "command": "0x02"}, "transmit"),
             ("ir_rx", {}, "read"),
             ("ir_decode", {"input_path": "/ext/a", "output_path": "/ext/b"}, "mutate"),
@@ -417,3 +439,43 @@ class TestHardwareVerifiedSpelling:
         result = tools(deps_obj)[name](**kwargs)
         assert result.is_error is not True, payload(result)
         assert manager.calls[-1][1] == expected
+
+
+class TestCarrierAndSweep:
+    def test_rx_carrier_is_observe_stream(self, deps):
+        deps_obj, manager = deps
+        result = tools(deps_obj)["subghz_rx_carrier"](frequency=318000000)
+        assert result.is_error is not True
+        kind, command, allow, confirm, duration = manager.calls[-1]
+        assert kind == "stream"
+        assert command == "subghz rx_carrier 318000000"
+        assert allow is False
+        assert confirm is None
+
+    def test_rx_carrier_requires_debug(self, deps):
+        deps_obj, manager = deps
+        manager.device_info_result = {"system_debug": 0}
+        result = tools(deps_obj)["subghz_rx_carrier"](frequency=318000000)
+        assert result.is_error is True
+        assert "sysctl_debug" in payload(result)["message"]
+        assert payload(result)["frequency_hz"] == 318000000
+        assert manager.calls == []
+
+    def test_listen_returns_rssi_stats(self, deps):
+        deps_obj, manager = deps
+        result = tools(deps_obj)["subghz_listen"](frequency=318000000, duration_s=1)
+        body = payload(result)
+        assert body["status"] == "complete"
+        assert body["rssi_min_db"] == -86.5
+        assert body["tuned_hz"] == 433919830
+
+    def test_sweep_collects_each_frequency(self, deps):
+        deps_obj, manager = deps
+        result = tools(deps_obj)["subghz_sweep"](
+            frequencies=[318000000, 345000000], dwell_s=0.1
+        )
+        body = payload(result)
+        assert len(body["results"]) == 2
+        assert [row["requested_hz"] for row in body["results"]] == [318000000, 345000000]
+        streams = [call for call in manager.calls if call[0] == "stream"]
+        assert len(streams) == 2

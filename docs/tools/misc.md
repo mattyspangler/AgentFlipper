@@ -5,6 +5,7 @@
 | `raw_command` | per command | bounded batch | `commands`, `allow_transmit`, `confirm` |
 | `capture` | per command | bounded window | `command`, `duration_s`, `allow_transmit`, `confirm` |
 | `validate` | pure | pure | `commands`, `allow_transmit`, `confirm` |
+| `capabilities` | read | lazy runtime usage | none |
 | `scan_start` | per command | streaming → task id | `command`, `allow_transmit`, `confirm`, `max_duration_s` |
 | `scan_status` | read | task op | `task_id` |
 | `scan_stop` | mutate | task op | `task_id` |
@@ -26,9 +27,13 @@ Rules:
   (use `raw_command`/`capture`).
 - `storage_write` is the sole interactive tool; `echo`/`subghz chat` have no
   typed tool and cannot run through `raw_command`.
-- `validate` is side-effect free: classifier tier, capture model, and the
-  manual-mode batch rule. It does not run the self-test or audit-health checks,
-  so it can report `allowed: true` in a state where the real call would refuse.
+- `validate` is side-effect free: classifier tier/effect, syntax, band status,
+  capture model, and the manual-mode batch rule as information. It does not run
+  the self-test, audit-health, or streaming-routing checks and never touches the
+  device.
+- `capabilities` is lazy and reads debug-off namespace usage; it never enables
+  debug. Debug-gated commands are marked/absent until an explicit
+  `sysctl_debug(on=True)`.
 - `js` is deliberately untyped (unknown lifecycle).
 
 **Streaming cap:** one-time start → no standing default; `standing_tx`-authorized →

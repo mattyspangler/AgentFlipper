@@ -1,9 +1,9 @@
 """Model-facing server instructions, derived from one config read (D4-19/D5-28).
 
 A pure function of `config`, called once at startup, never re-read at call
-time. The text states the rules and the modes that actually hold for this
-deployment; the live values (grants, bands, flags) stay authoritative in
-`flipper://safety-policy`, so nothing here duplicates state that could drift.
+time. The text states the rules and modes that actually hold for this
+deployment; live grants and bands stay authoritative in
+`flipper://safety-policy`.
 """
 
 from typing import Any, Dict, List
@@ -12,12 +12,11 @@ from envelope import CONFIRM_PHRASE
 from safety import GATED_TIERS
 from tiers import TIER_ORDER
 
-# Rule text is static: it describes invariants of the gate, not this process's
-# state. Mode lines below are the only deployment-varying sentences.
 _PREAMBLE = (
-    "Flipper Zero CLI control. Full command reference: flipper://cli-docs. "
-    "Current safety policy, grants and modes: flipper://safety-policy. "
-    "Use reconnect if not connected."
+    "Flipper Zero CLI control. Typed tools first; raw_command for the long tail. "
+    "Safety policy: flipper://safety-policy. Runtime capabilities: "
+    "flipper://capabilities/current. CLI prose: flipper://cli-docs "
+    "(firmware-dependent; runtime usage wins)."
 )
 
 
@@ -36,12 +35,36 @@ def instructions_for(config: Dict[str, Any]) -> str:
     ungated = " / ".join(t for t in TIER_ORDER if t not in GATED_TIERS)
 
     lines: List[str] = [_PREAMBLE]
-    lines.append(f"{ungated} commands run without approval; {gated} commands are gated.")
+    if read_only:
+        lines.append("Read commands run without approval; mutate and gated effects are refused.")
+    else:
+        lines.append(f"{ungated} commands run without approval; {gated} are gated.")
+    lines.append("One device call at a time; poll scan tasks and stop them before another call.")
+    lines.append("Debug-off usage is incomplete; never infer a command is absent from it.")
+    lines.append(
+        'Usage:, illegal option, Cmd list:, and command_ok:false are failures; '
+        "success alone is not proof."
+    )
+    lines.append("Use exact firmware spelling; multi-word verbs use underscores.")
+    lines.append("Debug-gated commands require sysctl_debug(on=True); never enable debug automatically.")
+    lines.append("Use validate for a dry run; it never executes. Use capabilities for current debug-off usage.")
+    lines.append(
+        "Observe commands (subghz rx, rx_raw, rx_carrier) are passive. Restricted "
+        "receive is refused; sensitive receive is allowed and flagged. Emit, "
+        "spoof, and destroy are gated."
+    )
+    lines.append(
+        "Never transmit without human approval; do not auto-approve or retry a "
+        "gated refusal with different flags. A concrete emit frequency outside "
+        "allowed_tx_bands or human_authorized is hard-refused; one-time approval "
+        "cannot override it. Do not reboot or power off unless the operator asks."
+    )
+    lines.append("Reconnect when the device reports not_connected.")
 
     if read_only:
         lines.append(
-            "Read-only mode is ON: every gated command is refused regardless of "
-            "approval, and only read-tier commands are allowed; mutate is refused too."
+            "Read-only mode is ON: observe is allowed; emit/spoof/destroy and "
+            "mutate are refused regardless of approval."
         )
     else:
         lines.append("Read-only mode is OFF: gated commands can be approved.")
@@ -54,16 +77,14 @@ def instructions_for(config: Dict[str, Any]) -> str:
     else:
         lines.append(
             "Approval mode: manual. A batch may contain at most one gated "
-            "command; split the batch or switch to auto to bundle."
+            "command; split the batch or switch to auto."
         )
 
-    # Only describe the one-time path when the gate can actually take it: in
-    # read-only mode every gated tier is refused before approval is read.
     if not read_only:
         if approval.get("one_time_allowed", True) is False:
             lines.append(
                 "One-time approval is disabled: gated commands need a config.yaml "
-                "grant (human_authorized or blocked_band_overrides)."
+                "grant."
             )
         elif approval.get("require_confirm_phrase", True):
             lines.append(
@@ -71,22 +92,4 @@ def instructions_for(config: Dict[str, Any]) -> str:
             )
         else:
             lines.append("One-time approval needs only allow_transmit=true.")
-
-    lines.append(
-        "Typed tools are primary (subghz_tx, ir_tx, rfid_read, storage_list, ...); "
-        "raw_command is the passthrough for the long tail and new firmware. "
-        "capture runs one raw command for a bounded window; scan_start starts a "
-        "streaming command and returns a task_id."
-    )
-    if not read_only:
-        lines.append(
-            "Streaming duration: a one-time human-approved start has no standing default. "
-            "A standing_tx-authorized stream uses gated_stream_standing_max_s as a "
-            "default; pass max_duration_s to extend it — only an operator ceiling is a "
-            "hard limit."
-        )
-    lines.append(
-        "validate reports what a call would do; pass the same "
-        "allow_transmit/confirm you intend to use."
-    )
-    return " ".join(lines)
+    return "\n".join(lines)

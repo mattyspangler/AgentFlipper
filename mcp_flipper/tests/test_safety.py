@@ -298,8 +298,10 @@ class TestTierAliases:
 
 
 class TestArgumentEscalation:
-    def test_read_with_blocked_frequency_becomes_transmit(self):
-        assert classify("subghz rx 406000000 0") == "transmit"
+    def test_vetted_receive_with_blocked_frequency_stays_read(self):
+        # Receive is observe, not emission; the resolver applies the receive
+        # policy (sensitive here), not a transmit approval.
+        assert classify("subghz rx 406000000 0") == "read"
 
     def test_mutate_with_blocked_frequency_becomes_transmit(self):
         assert classify("subghz encrypt keeloq /ext/a /ext/b 406000000") == "transmit"
@@ -454,8 +456,8 @@ class TestFrequencyParsing:
 
 
 class TestEscalation:
-    def test_non_ism_read_frequency_escalates(self):
-        assert classify("subghz rx 450000000 0") == "transmit"
+    def test_non_ism_observe_stays_read(self):
+        assert classify("subghz rx 450000000 0") == "read"
 
     def test_ism_read_frequency_stays_read(self):
         assert classify("subghz rx 433920000 0") == "read"
@@ -464,16 +466,13 @@ class TestEscalation:
         assert classify("power 5v 1") == "mutate"
         assert classify("led bl 255") == "mutate"
 
-    def test_out_of_range_frequency_escalates(self):
-        # A unit declares intent even when the value is outside the radio.
-        assert classify("subghz rx 2400MHz 0") == "transmit"
-
-    def test_escalated_read_needs_approval(self):
-        env = check_command("subghz rx 450000000 0", DEFAULT_CONFIG)
+    def test_out_of_range_observe_is_refused(self):
+        env = check_command("subghz rx 2400MHz 0", DEFAULT_CONFIG)
         assert env is not None
-        assert env["status"] == "approval_required"
-        assert env["tier"] == "transmit"
-        assert env["frequency_hz"] == 450_000_000
+        assert env["code"] == "observe_out_of_range"
+
+    def test_non_ism_observe_is_allowed(self):
+        assert check_command("subghz rx 450000000 0", DEFAULT_CONFIG) is None
 
 
 class TestValidateInput:
@@ -606,10 +605,11 @@ class TestCheckCommandApproval:
             confirm="TRANSMIT",
         )
         assert env is not None
-        assert env["status"] == "approval_required"
+        assert env["status"] == "refused_input"
         assert env["frequency_hz"] == int(NON_ISM_FREQ)
-        assert "human_authorized" in env["how_to_approve"]
-        assert "allow_transmit" in env["how_to_approve"]
+        assert env["code"] == "band_not_allowed"
+        assert "allowed_tx_bands" in env["message"]
+        assert "human_authorized" in env["message"]
 
     def test_missing_confirm_phrase_refused(self):
         env = check_command(
@@ -866,7 +866,7 @@ class TestEscalatedCommandsAreGated:
         # Rule 4 escalation is a classifier rule, independent of approval args.
         assert classify(f"subghz encrypt keeloq /ext/a /ext/b {BLOCKED_FREQ}") == "transmit"
         env = check_command(
-            f"subghz rx raw {BLOCKED_FREQ}",
+            f"subghz encrypt keeloq /ext/a /ext/b {BLOCKED_FREQ}",
             DEFAULT_CONFIG,
             allow_transmit=True,
             confirm="TRANSMIT",
@@ -1215,7 +1215,7 @@ class TestResolveAuthorization:
             confirm="TRANSMIT",
         )
         assert env is not None
-        assert env["status"] == "approval_required"
+        assert env["status"] == "refused_input"
 
     def test_blocked_override_is_always_one_time(self):
         config = cfg(

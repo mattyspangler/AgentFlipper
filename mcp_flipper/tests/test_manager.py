@@ -282,7 +282,7 @@ class TestDeviceInfo:
                 m.disconnect()
 
     def test_refused_during_scan(self, manager):
-        task_id = manager.start_task("subghz rx 433920000")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         try:
             info = manager.device_info(refresh=True)
         finally:
@@ -294,7 +294,7 @@ class TestDeviceInfo:
 
 class TestCommandDuringScan:
     def test_send_command_refused_with_active_task(self, manager):
-        task_id = manager.start_task("subghz rx 433920000")["task_id"]
+        task_id = manager.start_task("subghz rx 433920000 0")["task_id"]
         try:
             result = manager.send_command("led bl 255")
         finally:
@@ -303,6 +303,7 @@ class TestCommandDuringScan:
         assert result["code"] == "task_already_running"
         assert result["task_id"] == task_id
         assert "scan_stop" in result["message"]
+        assert result["retry_after_ms"] == 500
         # The refused command must never touch the wire.
         assert b"led bl 255\r" not in manager._device.written
 
@@ -645,3 +646,54 @@ class TestBatchGate:
         assert results[0]["status"] == "approval_required"
         assert m._device.written == []
         assert read_audit(audit)[-1]["reason"] == "batch_gate"
+
+
+class TestFirmwareUsage:
+    def test_usage_response_sets_command_ok_false(self, audit):
+        dev = RecordingDevice(response="Usage: subghz <cmd>\r\nCmd list:\r\n>:")
+        with patch("flipper_manager.os.path.exists", return_value=True):
+            m = make_manager(audit, dev)
+            assert m.connect() is True
+            try:
+                result = m.send_command("subghz rx_carrier 318000000")
+            finally:
+                m.disconnect()
+        assert result["success"] is False
+        assert result["transport_ok"] is True
+        assert result["command_ok"] is False
+        assert "Usage:" in result["firmware_error"]
+
+
+class TestDeviceInfoFailures:
+    def test_disconnected_info_does_not_return_placeholders(self, audit):
+        m = make_manager(audit)
+        info = m.device_info()
+        assert info["success"] is False
+        assert info["code"] == "not_connected"
+
+    def test_info_cli_failure_is_propagated(self, audit):
+        m = make_manager(audit)
+        m._connected = True
+        m.send_command = lambda command: {
+            "success": False,
+            "code": "device_unresponsive",
+            "message": "no reply",
+        }
+        info = m.device_info()
+        assert info["success"] is False
+        assert info["code"] == "device_unresponsive"
+
+
+class TestExecuteCommandsUsage:
+    def test_inner_and_outer_results_are_failures(self, audit):
+        dev = RecordingDevice(response="Usage: nfc <cmd>\r\nCmd list:\r\n>:")
+        with patch("flipper_manager.os.path.exists", return_value=True):
+            m = make_manager(audit, dev)
+            assert m.connect() is True
+            try:
+                entries = m.execute_commands(["nfc"])
+            finally:
+                m.disconnect()
+        assert entries[0]["success"] is False
+        assert entries[0]["command_ok"] is False
+        assert entries[0]["firmware_error"].startswith("Usage:")

@@ -22,6 +22,7 @@ def mock_manager():
 
 
 from server import (
+    capabilities,
     capture,
     raw_command,
     device_info,
@@ -282,7 +283,7 @@ class TestValidateCommand:
         )
         body = payload(result)
         assert all(r["allowed"] for r in body["results"])
-        assert body["batch_refusal"]["code"] == "safety_approval_required"
+        assert body["batch_would_refuse"]["code"] == "safety_approval_required"
 
 
 class TestStatus:
@@ -911,3 +912,101 @@ class TestCaptureAmendments:
         body = payload(capture("led bl 1", 0.1))
         assert body["capture_model"] == "bounded"
 
+
+
+class TestValidateSyntax:
+    def test_missing_device_is_not_allowed(self):
+        row = payload(validate(commands=["subghz rx 433920000"]))["results"][0]
+        assert row["known_command"] is True
+        assert row["syntax_valid"] is False
+        assert "device" in row["missing_args"]
+        assert row["allowed"] is False
+        assert row["refusal"]["code"] == "syntax_invalid"
+
+    def test_observe_typo_spelling_is_rejected(self):
+        row = payload(validate(commands=["subghz rx carrier 318000000"]))["results"][0]
+        assert row["syntax_valid"] is False
+        assert row["expected_spelling"] == "subghz rx_carrier"
+        assert row["allowed"] is False
+
+    def test_valid_observe_shape_reports_effect(self):
+        row = payload(validate(commands=["subghz rx_carrier 318000000"]))["results"][0]
+        assert row["syntax_valid"] is True
+        assert row["known_command"] is True
+        assert row["effect"] == "observe"
+        assert row["band_status"] == "allowed"
+        assert row["allowed"] is True
+        assert row["requires_debug"] is True
+
+    def test_bare_namespace_is_syntax_invalid(self):
+        row = payload(validate(commands=["nfc"]))["results"][0]
+        assert row["syntax_valid"] is False
+        assert row["missing_args"] == ["subcommand"]
+
+    def test_bt_space_spelling_is_rejected(self):
+        row = payload(validate(commands=["bt hci info"]))["results"][0]
+        assert row["syntax_valid"] is False
+        assert row["expected_spelling"] == "bt hci_info"
+
+    def test_pure_validate_does_not_batch_refuse(self):
+        body = payload(
+            validate(
+                commands=[
+                    "subghz tx 00 433920000 100 1 0",
+                    "storage format /ext",
+                ],
+                allow_transmit=True,
+                confirm="TRANSMIT",
+            )
+        )
+        assert body["batch_would_refuse"]["code"] == "safety_approval_required"
+
+
+class TestCapabilities:
+    def test_lazy_debug_off_usage(self, mock_manager):
+        mock_manager.active_task_id.return_value = None
+        mock_manager.device_info.return_value = {
+            "firmware_version": "1.3.4",
+            "system_debug": 0,
+        }
+        mock_manager.execute_commands.return_value = [
+            {"command": "help", "response": "Commands:", "command_ok": True},
+            {"command": "subghz", "response": "Usage: subghz <cmd>", "command_ok": False},
+        ]
+        result = capabilities()
+        body = payload(result)
+        assert body["source"] == "runtime_usage_debug_off"
+        assert body["debug"] == 0
+        assert "debug-gated" in body["note"].lower()
+        mock_manager.execute_commands.assert_called_once()
+        sent = mock_manager.execute_commands.call_args.args[0]
+        assert "sysctl debug 1" not in sent
+        assert "help" in sent and "subghz" in sent
+
+    def test_refuses_while_task_running(self, mock_manager):
+        mock_manager.active_task_id.return_value = "task_live"
+        body = payload(capabilities())
+        assert body["success"] is False
+        assert body["code"] == "task_already_running"
+        mock_manager.execute_commands.assert_not_called()
+
+
+class TestStructuredContent:
+    def test_validate_has_structured_content(self):
+        result = validate(commands=["subghz rx_carrier 318000000"])
+        assert isinstance(result.structured_content, dict)
+        assert result.structured_content["results"][0]["effect"] == "observe"
+
+    def test_error_result_has_structured_content(self, mock_manager):
+        result = raw_command(commands=[])
+        assert result.is_error is True
+        assert isinstance(result.structured_content, dict)
+        assert result.structured_content["code"] == "invalid_parameter"
+
+
+class TestOutputSchema:
+    def test_all_tools_publish_object_output_schema(self):
+        tools = server._tool_manager.list_tools()
+        assert tools
+        for tool in tools:
+            assert tool.output_schema == {"type": "object", "additionalProperties": True}

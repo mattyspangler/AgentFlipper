@@ -3,7 +3,7 @@
 `config.yaml` is the human's approval surface. This module validates it,
 applies regional ISM defaults, drops malformed authorization entries with a
 warning, and returns a normalized dict. It is deterministic and never consults
-an LLM. `BLOCKED_BANDS` is code-owned (spec §14.10) so it cannot be disabled
+an LLM. `BLOCKED_EMIT` is code-owned (spec §14.10) so it cannot be disabled
 casually by editing YAML.
 """
 
@@ -83,9 +83,14 @@ REGIONAL_ISM: Mapping[str, List[Dict[str, Any]]] = MappingProxyType(
     {region: _ism_bands(region) for region in _REGIONAL_ISM_TEMPLATE}
 )
 
-# Safety-of-life bands (spec §14.10 / COMMAND-SURFACE), in Hz for direct use by
-# safety.py. Kept in code, not config, so they cannot be edited away casually.
-BLOCKED_BANDS: List[Tuple[int, int, str]] = [
+# Safety-of-life/legal bands (spec §14.10 and 2026-12-25 observe/emit), in Hz
+# for direct use by safety.py. Kept in code, not config, so they cannot be
+# edited away casually.
+#
+# BLOCKED_EMIT is the emission list and retains the existing override policy.
+# Receive is split by policy: restricted receive is denied by default, sensitive
+# receive is allowed and flagged. Do not label receive as transmit.
+BLOCKED_EMIT: List[Tuple[int, int, str]] = [
     (322_000_000, 335_400_000, "Aeronautical radionavigation (ILS glideslope)"),
     (399_900_000, 410_000_000, "Space research + EPIRB/Cospas-Sarsat + radio astronomy"),
     (729_000_000, 746_000_000, "LTE 700 downlink"),
@@ -95,6 +100,33 @@ BLOCKED_BANDS: List[Tuple[int, int, str]] = [
     (851_000_000, 854_000_000, "Public-safety 800 (NPSPAC)"),
     (869_000_000, 894_000_000, "Cellular 850 downlink"),
 ]
+
+_RESTRICTED_OBSERVE_LABELS = frozenset(
+    {
+        "LTE 700 downlink",
+        "LTE 700 downlink (upper)",
+        "Public-safety 700 (FirstNet)",
+        "Public-safety 700 (upper)",
+        "Public-safety 800 (NPSPAC)",
+        "Cellular 850 downlink",
+    }
+)
+_SENSITIVE_OBSERVE_LABELS = frozenset(
+    {
+        "Aeronautical radionavigation (ILS glideslope)",
+        "Space research + EPIRB/Cospas-Sarsat + radio astronomy",
+    }
+)
+RESTRICTED_OBSERVE: List[Tuple[int, int, str]] = [
+    band for band in BLOCKED_EMIT if band[2] in _RESTRICTED_OBSERVE_LABELS
+]
+SENSITIVE_OBSERVE: List[Tuple[int, int, str]] = [
+    band for band in BLOCKED_EMIT if band[2] in _SENSITIVE_OBSERVE_LABELS
+]
+
+# Compatibility alias: existing callers/tests still refer to the emission list
+# by the old name.
+BLOCKED_BANDS = BLOCKED_EMIT
 
 DEFAULT_REGION = "US"
 VALID_APPROVAL_MODES = ("manual", "auto")
@@ -285,7 +317,7 @@ def _warn_override_coverage(entries: List[Dict[str, Any]]) -> None:
             continue
         low, high = rng
         overlaps = [
-            band for band in BLOCKED_BANDS
+            band for band in BLOCKED_EMIT
             if not (high < band[0] or low > band[1])
         ]
         if not overlaps:
