@@ -1,0 +1,9 @@
+storage info /ext
+Label: FLIPPER SD
+Type: FAT32
+15556096KiB total
+15501312KiB free
+03SD SL16G v8.0
+SN:00000000 00/0000
+
+>: 

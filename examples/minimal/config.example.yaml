@@ -1,0 +1,11 @@
+flipper:
+  port: auto
+
+safety:
+  approval:
+    mode: manual
+    one_time_allowed: true
+    require_confirm_phrase: true
+  allowed_tx_bands:
+    - range_hz: [433050000, 434790000]
+      label: 433 MHz ISM

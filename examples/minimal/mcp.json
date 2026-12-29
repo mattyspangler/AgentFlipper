@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "flipper": {
+      "command": "flipper-mcp"
+    }
+  }
+}
